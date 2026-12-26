@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: MIT
+
+//! A form with files, read while it arrives.
+
+use std::io;
+use std::time::Duration;
+
+use axum_core::http::{Response, StatusCode};
+use axum_core::{json, Body, Call, FromRequest, HttpError, IntoResponse, Operation};
+
+use crate::header::{boundary, head, is_multipart, Head};
+use crate::part::Part;
+
+/// The most that the headers of one part may take.
+const HEAD: usize = 8192;
+/// How much is read at once.
+const PIECE: usize = 16384;
+
+/// A form with files (`multipart/form-data`), as a handler's argument.
+///
+/// Call [`Upload::next`] for each part. The rest of the form is still on its
+/// way then, so a large file never has to fit in memory.
+///
+/// A form can have 10 MB, 100 parts and five minutes. Change that with
+/// [`Upload::at_most`], [`Upload::parts`] and [`Upload::within`] before the
+/// first `next`.
+pub struct Upload {
+    body: Body,
+    /// What stands before every part: a line break, `--`, and the boundary.
+    mark: Vec<u8>,
+    /// What has been read, and is used from `at` on.
+    window: Vec<u8>,
+    at: usize,
+    /// How many bytes from `at` on surely belong to the part.
+    clear: usize,
+    piece: Vec<u8>,
+    most: usize,
+    most_parts: usize,
+    time: Duration,
+    seen: usize,
+    begun: bool,
+    done: bool,
+}
+
+impl<S> FromRequest<S> for Upload {
+    fn from_request(call: &mut Call, _state: &S) -> Result<Upload, Response> {
+        let kind = call.headers().get("content-type").unwrap_or("").to_string();
+        if !is_multipart(&kind) {
+            let message = "expected Content-Type: multipart/form-data";
+            return Err(HttpError::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, message).into_response());
+        }
+        let Some(boundary) = boundary(&kind) else {
+            return Err(HttpError::bad_request("the form does not say what is between its parts").into_response());
+        };
+        Ok(Upload::new(call.take_body(), &boundary))
+    }
+
+    fn describe(operation: &mut Operation, _types: &mut json::Types) {
+        operation.files = true;
+    }
+}
+
+impl Upload {
+    fn new(body: Body, boundary: &str) -> Upload {
+        Upload {
+            body,
+            mark: format!("\r\n--{boundary}").into_bytes(),
+            // The first boundary has no line break before it. With this one,
+            // it looks like all the others.
+            window: b"\r\n".to_vec(),
+            at: 0,
+            clear: 0,
+            piece: vec![0; PIECE],
+            most: 10_000_000,
+            most_parts: 100,
+            time: Duration::from_secs(300),
+            seen: 0,
+            begun: false,
+            done: false,
+        }
+    }
+
+    /// Allow the whole form to have this many bytes. A longer one is refused
+    /// with `413` before it is read.
+    pub fn at_most(&mut self, bytes: usize) {
+        self.most = bytes;
+    }
+
+    /// Allow this many parts, which are the fields and files of the form.
+    pub fn parts(&mut self, most: usize) {
+        self.most_parts = most;
+    }
+
+    /// Allow this much time for the whole form to arrive.
+    pub fn within(&mut self, time: Duration) {
+        self.time = time;
+    }
+
+    /// The next field or file, or `None` at the end of the form. What was not
+    /// read of the one before is skipped.
+    ///
+    /// If the visitor did not choose a file, there is no part for it.
+    pub fn next(&mut self) -> Result<Option<Part<'_>>, HttpError> {
+        Ok(self.advance()?.map(|head| Part::new(self, head)))
+    }
+
+    fn advance(&mut self) -> Result<Option<Head>, HttpError> {
+        loop {
+            if self.done {
+                return Ok(None);
+            }
+            if !self.begun {
+                self.begin()?;
+            }
+            while self.ahead()? > 0 {
+                self.skip(self.clear);
+            }
+            self.skip(self.mark.len());
+            while self.held().len() < 2 {
+                self.fill_or_fail()?;
+            }
+            if self.held().starts_with(b"--") {
+                self.skip(2);
+                self.end()?;
+                return Ok(None);
+            }
+            if !self.held().starts_with(b"\r\n") {
+                return Err(HttpError::bad_request("a boundary in the form has text after it"));
+            }
+            self.skip(2);
+            self.seen = self.seen.saturating_add(1);
+            if self.seen > self.most_parts {
+                return Err(too_large(&format!("the form has more than {} parts", self.most_parts)));
+            }
+            let head = self.head()?;
+            if head.file.as_deref() != Some("") {
+                return Ok(Some(head));
+            }
+            if self.ahead()? > 0 {
+                return Err(HttpError::bad_request("a file in the form has no name"));
+            }
+        }
+    }
+
+    fn begin(&mut self) -> Result<(), HttpError> {
+        if self.body.left() > self.most {
+            return Err(too_large(&format!("the form is larger than {} bytes", self.most)));
+        }
+        self.begun = true;
+        self.body.finish_within(self.time);
+        if self.ahead()? > 0 {
+            return Err(HttpError::bad_request("the form does not start with its boundary"));
+        }
+        Ok(())
+    }
+
+    /// Nothing may follow the last boundary but one line break.
+    fn end(&mut self) -> Result<(), HttpError> {
+        self.done = true;
+        while self.held().len() <= 2 {
+            if !self.fill()? {
+                break;
+            }
+        }
+        if self.held().is_empty() || self.held() == b"\r\n" {
+            return Ok(());
+        }
+        Err(HttpError::bad_request("something follows the end of the form"))
+    }
+
+    fn head(&mut self) -> Result<Head, HttpError> {
+        loop {
+            let held = self.held();
+            let found = held.windows(4).position(|four| four == b"\r\n\r\n");
+            if found.unwrap_or(held.len()) > HEAD {
+                return Err(HttpError::bad_request("the headers of a part are too long"));
+            }
+            if let Some(end) = found {
+                let head = head(held.get(..end).unwrap_or(&[])).map_err(HttpError::bad_request)?;
+                self.skip(end.saturating_add(4));
+                return Ok(head);
+            }
+            self.fill_or_fail()?;
+        }
+    }
+
+    /// How many bytes of this part are here. Zero means that the part has
+    /// ended, and that a boundary follows.
+    pub(crate) fn ahead(&mut self) -> Result<usize, HttpError> {
+        while self.clear == 0 {
+            let (clear, ended) = before(self.held(), &self.mark);
+            self.clear = clear;
+            if clear > 0 || ended {
+                break;
+            }
+            self.fill_or_fail()?;
+        }
+        Ok(self.clear)
+    }
+
+    /// Those bytes.
+    pub(crate) fn here(&self) -> &[u8] {
+        self.held().get(..self.clear).unwrap_or(&[])
+    }
+
+    /// Go on after `count` bytes.
+    pub(crate) fn skip(&mut self, count: usize) {
+        self.at = self.at.saturating_add(count);
+        self.clear = self.clear.saturating_sub(count);
+    }
+
+    fn held(&self) -> &[u8] {
+        self.window.get(self.at..).unwrap_or(&[])
+    }
+
+    fn fill_or_fail(&mut self) -> Result<(), HttpError> {
+        if self.fill()? { Ok(()) } else { Err(HttpError::bad_request("the form ends in the middle")) }
+    }
+
+    /// Read some more. False at the end of the body.
+    fn fill(&mut self) -> Result<bool, HttpError> {
+        let rest = self.held().to_vec();
+        self.window = rest;
+        self.at = 0;
+        let count = self.body.read(&mut self.piece).map_err(|error| broken(&error))?;
+        self.window.extend_from_slice(self.piece.get(..count).unwrap_or(&[]));
+        Ok(count > 0)
+    }
+
+    /// Read in small pieces, to test every place where one can end.
+    #[cfg(test)]
+    pub(crate) fn in_pieces(&mut self, size: usize) {
+        self.piece = vec![0; size];
+    }
+}
+
+pub(crate) fn too_large(message: &str) -> HttpError {
+    HttpError::new(StatusCode::PAYLOAD_TOO_LARGE, message)
+}
+
+fn broken(error: &io::Error) -> HttpError {
+    match error.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
+            HttpError::new(StatusCode::REQUEST_TIMEOUT, "the form took too long to arrive")
+        }
+        _ => HttpError::bad_request("the connection broke before the form was complete"),
+    }
+}
+
+/// How many bytes at the start of `held` cannot belong to `mark`, and whether
+/// `mark` follows them.
+fn before(held: &[u8], mark: &[u8]) -> (usize, bool) {
+    let mut from = 0usize;
+    loop {
+        let rest = held.get(from..).unwrap_or(&[]);
+        let Some(found) = rest.iter().position(|byte| *byte == b'\r') else {
+            return (held.len(), false);
+        };
+        let at = from.saturating_add(found);
+        let here = held.get(at..).unwrap_or(&[]);
+        if here.starts_with(mark) {
+            return (at, true);
+        }
+        // It may be the start of one whose end has not arrived.
+        if mark.starts_with(here) {
+            return (at, false);
+        }
+        from = at.saturating_add(1);
+    }
+}

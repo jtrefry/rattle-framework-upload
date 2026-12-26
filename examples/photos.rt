@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MIT
+
+//! A page that takes a photo and a caption. It is the program in README.md.
+
+#![dialect(Rust)]
+#![never_panics]
+
+use std::fs;
+use std::path::Path;
+use std::process::ExitCode;
+
+use axum::{routes, with, HttpError, ServeConfig, With};
+use upload::Upload;
+
+const FOLDER: &str = "uploads";
+const FORM: &str = r#"<!DOCTYPE html>
+<title>Photos</title>
+<form method="post" action="/photos" enctype="multipart/form-data">
+  <input name="caption" placeholder="Caption">
+  <input name="photo" type="file" required>
+  <button>Send</button>
+</form>
+"#;
+
+fn page() -> With<&'static str> {
+    with(FORM).header("Content-Type", "text/html; charset=utf-8")
+}
+
+fn add(mut form: Upload) -> Result<String, HttpError> {
+    let mut caption = String::new();
+    let mut photo = None;
+    while let Some(mut part) = form.next()? {
+        match part.name() {
+            "caption" => caption = part.text()?,
+            // At most 5 MB. A larger file is refused.
+            "photo" => photo = Some(part.save_in(Path::new(FOLDER), 5_000_000)?),
+            _ => {}
+        }
+    }
+    let photo = photo.ok_or_else(|| HttpError::bad_request("choose a photo"))?;
+    let bytes = photo.bytes();
+    // Without `keep`, the file is deleted again. A real app saves this name.
+    let name = photo.keep();
+    Ok(format!("{caption}: {bytes} bytes, saved as {name}\n"))
+}
+
+struct App;
+
+routes! { App {
+    GET "/" public => page,
+    // A real app would let only people who are signed in do this.
+    POST "/photos" public => add,
+} }
+
+fn main() -> ExitCode {
+    let _ = fs::create_dir(FOLDER);
+    axum::exit(axum::run(App, ([127, 0, 0, 1], 8080).into(), ServeConfig::new()))
+}

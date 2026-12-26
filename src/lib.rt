@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: MIT
+
+//! File uploads for `axum`.
+//!
+//! Take an [`Upload`] as a handler's argument. It reads a form with files, as
+//! browsers send it, one [`Part`] at a time:
+//!
+//! ```rust
+//! fn add(State(app): State<App>, mut form: Upload) -> Result<String, HttpError> {
+//!     let mut photo = None;
+//!     while let Some(mut part) = form.next()? {
+//!         match part.name() {
+//!             "photo" => photo = Some(part.save_in(&app.folder, 5_000_000)?),
+//!             _ => {}
+//!         }
+//!     }
+//!     let photo = photo.ok_or_else(|| HttpError::bad_request("choose a photo"))?;
+//!     Ok(photo.keep())
+//! }
+//! ```
+//!
+//! The file goes to the disk while it arrives, so a large one does not fill the
+//! memory. Every form has a limit on its size, its parts and its time.
+//!
+//! The whole library is proved not to panic.
+
+#![dialect(Rust)]
+#![never_panics]
+
+mod form;
+mod header;
+mod part;
+
+pub use form::Upload;
+pub use part::{Part, Saved};
+
+#[cfg(test)]
+mod tests;
