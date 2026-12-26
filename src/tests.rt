@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: MIT
+
+//! Whole forms, in memory and over the network.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use axum::http::{HeaderMap, Method, Request, Uri, Version};
+use axum::{routes, Call, FromRequest, HttpError, ServeConfig, Stopping};
+use base::random_bytes;
+
+use crate::Upload;
+
+const KIND: &str = "multipart/form-data; boundary=XX";
+
+fn request(kind: &str, body: &[u8]) -> Request {
+    let mut headers = HeaderMap::new();
+    headers.insert("Content-Type", kind);
+    Request::new(Method::Post, Uri::parse("/").unwrap(), Version::Http11, headers, body.to_vec())
+}
+
+fn upload(kind: &str, body: &[u8]) -> Result<Upload, u16> {
+    let mut call = Call::new(request(kind, body));
+    Upload::from_request(&mut call, &()).map_err(|response| response.status().as_u16())
+}
+
+fn part(headers: &str, body: &str) -> String {
+    format!("--XX\r\n{headers}\r\n\r\n{body}\r\n")
+}
+
+fn field(name: &str, value: &str) -> String {
+    part(&format!("Content-Disposition: form-data; name=\"{name}\""), value)
+}
+
+fn file(name: &str, file: &str, body: &str) -> String {
+    part(&format!("Content-Disposition: form-data; name=\"{name}\"; filename=\"{file}\"\r\nContent-Type: image/png"), body)
+}
+
+/// Every part's name, file name and bytes, reading `piece` bytes at a time.
+fn all(form: &mut Upload) -> Result<Vec<(String, Option<String>, Vec<u8>)>, HttpError> {
+    let mut found = Vec::new();
+    while let Some(mut part) = form.next()? {
+        let (name, file) = (part.name().to_string(), part.file_name().map(str::to_string));
+        found.push((name, file, part.bytes(1_000_000)?));
+    }
+    Ok(found)
+}
+
+fn read(body: &str) -> Result<Vec<(String, Option<String>, Vec<u8>)>, u16> {
+    all(&mut upload(KIND, body.as_bytes())?).map_err(|error| error.status().as_u16())
+}
+
+/// An empty folder that is deleted at the end.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Folder {
+        let name: String = random_bytes::<8>().unwrap().iter().map(|byte| format!("{byte:02x}")).collect();
+        let path = std::env::temp_dir().join(format!("rattle-upload-{name}"));
+        fs::create_dir(&path).unwrap();
+        Folder(path)
+    }
+
+    fn count(&self) -> usize {
+        fs::read_dir(&self.0).unwrap().count()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_form_is_read_wherever_its_pieces_end() {
+    // Text that looks like a boundary, and is none.
+    let tricky = "\r\n--X\r\n\r\n--\r\r\n--XY--XX\r\n-";
+    let form = format!("{}{}{}--XX--\r\n", field("a", "1"), file("b", "c.png", tricky), field("empty", ""));
+    let found = [
+        ("a".to_string(), None, b"1".to_vec()),
+        ("b".to_string(), Some("c.png".to_string()), tricky.as_bytes().to_vec()),
+        ("empty".to_string(), None, Vec::new()),
+    ];
+    for size in 1..=form.len() {
+        let mut upload = upload(KIND, form.as_bytes()).unwrap();
+        upload.in_pieces(size);
+        assert_eq!(all(&mut upload).unwrap(), found, "in pieces of {size}");
+        assert!(upload.next().unwrap().is_none());
+        // Reading none of a part skips it.
+        let mut upload = super::tests::upload(KIND, form.as_bytes()).unwrap();
+        upload.in_pieces(size);
+        let mut names = Vec::new();
+        while let Some(mut part) = upload.next().unwrap() {
+            let mut one = [0u8; 1];
+            part.read(&mut one).unwrap();
+            names.push(part.name().to_string());
+        }
+        assert_eq!(names, ["a", "b", "empty"]);
+    }
+    assert_eq!(read("--XX--").unwrap(), []);
+    assert_eq!(read("--XX--\r\n").unwrap(), []);
+}
+
+#[test]
+fn a_file_that_nobody_chose_is_not_there() {
+    let found = read(&format!("{}{}--XX--\r\n", file("photo", "", ""), field("a", "1"))).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(read(&format!("{}--XX--\r\n", file("photo", "", "content"))), Err(400));
+}
+
+#[test]
+fn broken_forms_are_refused() {
+    let good = format!("{}{}--XX--\r\n", field("a", "1"), file("b", "c", "2"));
+    assert_eq!(read(&good).unwrap().len(), 2);
+    // Cut off anywhere but in the last line break, it is never taken for whole.
+    for end in 0..good.len() - 2 {
+        assert_eq!(read(&good[..end]), Err(400), "cut off at {end}");
+    }
+    for bad in [
+        format!("before\r\n{good}"),
+        format!("\r\n{good}"),
+        format!("{good}after"),
+        format!("{good}{good}"),
+        good.replace("--XX\r\n", "--XX \r\n"),
+        good.replace("--XX\r\n", "--XX\n"),
+        good.replace("--XX\r\n", "--XXY\r\n"),
+        format!("--XX\r\n\r\n1\r\n--XX--\r\n"),
+        format!("{}--XX--\r\n", part(&format!("X: {}\r\nContent-Disposition: form-data; name=\"a\"", "y".repeat(9000)), "1")),
+    ] {
+        assert_eq!(read(&bad), Err(400), "{bad}");
+    }
+    for (kind, status) in [("", 415), ("application/x-www-form-urlencoded", 415), ("multipart/form-data", 400)] {
+        assert_eq!(upload(kind, good.as_bytes()).err(), Some(status), "{kind}");
+    }
+}
+
+#[test]
+fn every_limit_answers_413() {
+    let form = format!("{}{}--XX--\r\n", field("a", "123"), field("b", "\u{e9}"));
+    let status = |result: Result<_, HttpError>| result.map(|_: Vec<_>| 200).unwrap_or_else(|error| error.status().as_u16());
+    let limited = |set: fn(&mut Upload, usize), value: usize| {
+        let mut upload = upload(KIND, form.as_bytes()).unwrap();
+        set(&mut upload, value);
+        status(all(&mut upload))
+    };
+    assert_eq!(limited(|form, most| form.at_most(most), form.len()), 200);
+    assert_eq!(limited(|form, most| form.at_most(most), form.len() - 1), 413);
+    assert_eq!(limited(|form, most| form.parts(most), 2), 200);
+    assert_eq!(limited(|form, most| form.parts(most), 1), 413);
+
+    let mut upload = super::tests::upload(KIND, form.as_bytes()).unwrap();
+    let mut part = upload.next().unwrap().unwrap();
+    assert_eq!(part.content_type(), "text/plain");
+    assert_eq!(part.bytes(2).unwrap_err(), HttpError::new(axum::http::StatusCode::PAYLOAD_TOO_LARGE, "a is larger than 2 bytes"));
+    assert_eq!(upload.next().unwrap().unwrap().text().unwrap(), "\u{e9}");
+
+    let long = format!("{}--XX--\r\n", field("a", &"x".repeat(65_537)));
+    let mut upload = super::tests::upload(KIND, long.as_bytes()).unwrap();
+    assert_eq!(upload.next().unwrap().unwrap().text().unwrap_err().status().as_u16(), 413);
+    let mut bytes = b"--XX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n\xff\r\n--XX--".to_vec();
+    let mut upload = super::tests::upload(KIND, &bytes).unwrap();
+    assert_eq!(upload.next().unwrap().unwrap().text().unwrap_err().status().as_u16(), 400);
+    bytes.clear();
+}
+
+#[test]
+fn a_file_is_saved_whole_or_not_at_all() {
+    let folder = Folder::new();
+    let form = format!("{}{}--XX--\r\n", file("a", "../../a.png", "12345"), file("b", "b.png", "678"));
+    let mut form = upload(KIND, form.as_bytes()).unwrap();
+    let saved = form.next().unwrap().unwrap().save_in(&folder.0, 5).unwrap();
+    assert_eq!((saved.name().len(), saved.bytes()), (32, 5));
+    assert_eq!(fs::read(folder.0.join(saved.name())).unwrap(), b"12345");
+    saved.keep();
+    assert_eq!(form.next().unwrap().unwrap().save_in(&folder.0, 2).unwrap_err().status().as_u16(), 413);
+    assert_eq!(folder.count(), 1);
+
+    let cut = file("a", "a.png", "12345");
+    let mut form = upload(KIND, &cut.as_bytes()[..cut.len() - 1]).unwrap();
+    assert_eq!(form.next().unwrap().unwrap().save_in(&folder.0, 5).unwrap_err().status().as_u16(), 400);
+    assert_eq!(folder.count(), 1);
+    // It was fine, but nobody kept it.
+    let mut form = upload(KIND, format!("{cut}--XX--").as_bytes()).unwrap();
+    let saved = form.next().unwrap().unwrap().save_in(&folder.0, 5).unwrap();
+    assert_eq!(folder.count(), 2);
+    drop(saved);
+    assert_eq!(folder.count(), 1);
+    // A folder that is not there is this server's fault, not the visitor's.
+    let mut form = upload(KIND, cut.as_bytes()).unwrap();
+    assert_eq!(form.next().unwrap().unwrap().save_in(Path::new("/nowhere/at/all"), 5).unwrap_err().status().as_u16(), 500);
+}
+
+#[derive(Clone)]
+struct App {
+    folder: PathBuf,
+}
+
+fn add(axum::State(app): axum::State<App>, mut form: Upload) -> Result<String, HttpError> {
+    form.at_most(4_000_000);
+    form.within(Duration::from_millis(1500));
+    let mut files = Vec::new();
+    while let Some(mut part) = form.next()? {
+        files.push(part.save_in(&app.folder, 3_000_000)?);
+    }
+    Ok(files.into_iter().map(|saved| format!("{1} {0}\n", saved.bytes(), saved.keep())).collect())
+}
+
+routes! { App { POST "/files" public => add } }
+
+/// Send `body` to a real server, which reads short bodies only by itself.
+fn send(folder: &Folder, length: usize, body: &[u8]) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (stopping, app) = (Stopping::new(), App { folder: folder.0.clone() });
+    let heard = stopping.clone();
+    let serving = thread::spawn(move || axum::serve_until(listener, app, heard, ServeConfig::new()).unwrap());
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.write_all(format!("POST /files HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Type: {KIND}\r\nContent-Length: {length}\r\n\r\n").as_bytes()).unwrap();
+    let _ = stream.write_all(body);
+    let mut answer = String::new();
+    let _ = stream.read_to_string(&mut answer);
+    stopping.stop();
+    serving.join().unwrap();
+    answer
+}
+
+#[test]
+fn a_large_file_goes_over_the_network_to_the_disk() {
+    let folder = Folder::new();
+    let content = "0123456789abcde\n".repeat(150_000);
+    let form = format!("{}--XX--\r\n", file("a", "a.txt", &content));
+    let answer = send(&folder, form.len(), form.as_bytes());
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n") && answer.ends_with(" 2400000\n"), "{answer}");
+    let name = answer.split_once("\r\n\r\n").unwrap().1.split_once(' ').unwrap().0;
+    assert!(fs::read(folder.0.join(name)).unwrap() == content.as_bytes());
+
+    let large = format!("{}--XX--\r\n", file("a", "a.txt", &"x".repeat(3_000_001)));
+    assert!(send(&folder, large.len(), large.as_bytes()).starts_with("HTTP/1.1 413 "));
+    let huge = "x".repeat(4_000_001);
+    assert!(send(&folder, huge.len(), huge.as_bytes()).contains("the form is larger than 4000000 bytes"));
+    // It promises more than it sends.
+    let started = Instant::now();
+    assert!(send(&folder, form.len() + 5, form.as_bytes()).starts_with("HTTP/1.1 408 "));
+    assert!(started.elapsed() < Duration::from_secs(8));
+    // Its file was complete, but the form was not, so it is gone again.
+    assert_eq!(folder.count(), 1);
+}

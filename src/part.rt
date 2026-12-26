@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: MIT
+
+//! One field or file of a form.
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::mem;
+use std::path::{Path, PathBuf};
+
+use axum_core::HttpError;
+use base::{hex, random_bytes};
+
+use crate::form::{too_large, Upload};
+use crate::header::Head;
+
+/// The longest text of an ordinary field.
+const TEXT: usize = 65536;
+
+/// One field or file of a form, from [`Upload::next`].
+pub struct Part<'a> {
+    form: &'a mut Upload,
+    head: Head,
+}
+
+/// A file that [`Part::save_in`] saved.
+///
+/// It is deleted again unless you call [`Saved::keep`]. So if the rest of the
+/// form turns out to be wrong, and your handler returns an error, no file is
+/// left behind.
+#[derive(Debug)]
+pub struct Saved {
+    path: PathBuf,
+    name: String,
+    bytes: usize,
+    kept: bool,
+}
+
+impl Saved {
+    /// The name of the file in its folder. It is random, so that a visitor can
+    /// neither choose it nor guess it.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The size of the file.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Keep the file, and return its name. Save that name with your own data.
+    pub fn keep(mut self) -> String {
+        self.kept = true;
+        mem::take(&mut self.name)
+    }
+}
+
+impl Drop for Saved {
+    fn drop(&mut self) {
+        if !self.kept {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+impl<'a> Part<'a> {
+    pub(crate) fn new(form: &'a mut Upload, head: Head) -> Part<'a> {
+        Part { form, head }
+    }
+
+    /// The name of the field, from the form's HTML.
+    pub fn name(&self) -> &str {
+        &self.head.name
+    }
+
+    /// The name that a file had on the visitor's computer, without its folders.
+    /// `None` if this is not a file.
+    ///
+    /// Use it only to show it to people. The visitor chooses this name, so do
+    /// not use it for a file on your server.
+    pub fn file_name(&self) -> Option<&str> {
+        self.head.file.as_deref()
+    }
+
+    /// The kind of file, such as `image/png`, as the visitor's browser says.
+    /// Nothing checks this, so do not trust it.
+    pub fn content_type(&self) -> &str {
+        &self.head.kind
+    }
+
+    /// Read some bytes into `out`, and return how many. Zero means the end.
+    pub fn read(&mut self, out: &mut [u8]) -> Result<usize, HttpError> {
+        self.form.ahead()?;
+        let mut count = 0usize;
+        for (slot, byte) in out.iter_mut().zip(self.form.here()) {
+            *slot = *byte;
+            count = count.saturating_add(1);
+        }
+        self.form.skip(count);
+        Ok(count)
+    }
+
+    /// All of it, in memory. More than `most` bytes are refused with `413`.
+    pub fn bytes(&mut self, most: usize) -> Result<Vec<u8>, HttpError> {
+        let mut all = Vec::new();
+        self.each(most, |some| {
+            all.extend_from_slice(some);
+            Ok(())
+        })?;
+        Ok(all)
+    }
+
+    /// The text of an ordinary field, up to 64 KB.
+    pub fn text(&mut self) -> Result<String, HttpError> {
+        let bytes = self.bytes(TEXT)?;
+        String::from_utf8(bytes).map_err(|_| HttpError::bad_request(&format!("{} is not UTF-8 text", self.name())))
+    }
+
+    /// Save it as a new file in `folder`, which must exist. More than `most`
+    /// bytes are refused with `413`, and then no file is left.
+    ///
+    /// The file gets a random name. Once the rest of the form is fine too, call
+    /// [`Saved::keep`], or the file is deleted again. When this returns, the
+    /// file is safely on the disk, even if the power goes out.
+    pub fn save_in(&mut self, folder: &Path, most: usize) -> Result<Saved, HttpError> {
+        let name = hex::encode(&random_bytes::<16>()?);
+        let mut saved = Saved { path: folder.join(&name), name, bytes: 0, kept: false };
+        let mut file = File::create(&saved.path)?;
+        saved.bytes = self.each(most, |some| Ok(file.write_all(some)?))?;
+        file.sync_all()?;
+        Ok(saved)
+    }
+
+    /// Give each piece to `act`, and return how many bytes there were.
+    fn each<F: FnMut(&[u8]) -> Result<(), HttpError>>(&mut self, most: usize, mut act: F) -> Result<usize, HttpError> {
+        let mut bytes = 0usize;
+        loop {
+            let count = self.form.ahead()?;
+            if count == 0 {
+                return Ok(bytes);
+            }
+            bytes = bytes.saturating_add(count);
+            if bytes > most {
+                return Err(too_large(&format!("{} is larger than {most} bytes", self.name())));
+            }
+            act(self.form.here())?;
+            self.form.skip(count);
+        }
+    }
+}

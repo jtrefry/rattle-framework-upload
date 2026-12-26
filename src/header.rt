@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: MIT
+
+//! The headers of a form and of its parts.
+
+/// What the headers of a part say about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Head {
+    pub name: String,
+    /// The name that the file had on the visitor's computer.
+    pub file: Option<String>,
+    pub kind: String,
+}
+
+/// The boundary between the parts, from the form's `Content-Type`.
+pub(crate) fn boundary(content_type: &str) -> Option<String> {
+    let (_, given) = parameters(content_type)?;
+    let boundary = only(&given, "boundary").ok()??;
+    let good = |byte: u8| byte.is_ascii_alphanumeric() || b"'()+_,-./:=? ".contains(&byte);
+    ((1..=70).contains(&boundary.len()) && !boundary.ends_with(' ') && boundary.bytes().all(good)).then_some(boundary)
+}
+
+/// Whether a `Content-Type` is that of a form with files.
+pub(crate) fn is_multipart(content_type: &str) -> bool {
+    let media = content_type.split(';').next().unwrap_or("").trim();
+    media.eq_ignore_ascii_case("multipart/form-data")
+}
+
+/// Read the headers of a part. The error says what is wrong with them.
+pub(crate) fn head(text: &[u8]) -> Result<Head, &'static str> {
+    let Ok(text) = std::str::from_utf8(text) else {
+        return Err("the name of a field or a file is not UTF-8");
+    };
+    let (mut disposition, mut kind) = (None, None);
+    for line in text.split("\r\n") {
+        if line.chars().any(|c| c.is_control() && c != '\t') {
+            return Err("a part has a control character in its headers");
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            return Err("a part has a header with no value");
+        };
+        let slot = if name.eq_ignore_ascii_case("content-disposition") {
+            &mut disposition
+        } else if name.eq_ignore_ascii_case("content-type") {
+            &mut kind
+        } else if name.eq_ignore_ascii_case("content-transfer-encoding") {
+            // Browsers send files as they are. Reading an encoded one as if it
+            // were not would save the wrong bytes.
+            if !["binary", "8bit", "7bit"].iter().any(|plain| value.trim().eq_ignore_ascii_case(plain)) {
+                return Err("a part is encoded, which a form may not do");
+            }
+            continue;
+        } else {
+            continue;
+        };
+        if slot.replace(value.trim()).is_some() {
+            return Err("a part has the same header twice");
+        }
+    }
+    let Some((what, given)) = disposition.and_then(parameters) else {
+        return Err("a part does not say which field it is");
+    };
+    if !what.eq_ignore_ascii_case("form-data") || given.iter().any(|(name, _)| name.eq_ignore_ascii_case("filename*")) {
+        return Err("a part names its field or its file in a way that forms do not");
+    }
+    let twice = "a part has two names";
+    let name = only(&given, "name").map_err(|()| twice)?.ok_or("a part does not say which field it is")?;
+    let file = only(&given, "filename").map_err(|()| twice)?.map(|file| last_of_path(&unescaped(&file)));
+    let plain = if file.is_some() { "application/octet-stream" } else { "text/plain" };
+    Ok(Head { name: unescaped(&name), file, kind: kind.unwrap_or(plain).to_string() })
+}
+
+/// The one parameter called `name`. An error if there are two, because two
+/// programs could then disagree about which one counts.
+fn only(given: &[(String, String)], name: &str) -> Result<Option<String>, ()> {
+    let mut found = given.iter().filter(|(other, _)| other.eq_ignore_ascii_case(name));
+    let first = found.next().map(|(_, value)| value.clone());
+    if found.next().is_some() { Err(()) } else { Ok(first) }
+}
+
+/// Split `form-data; name="a"; filename="b"` into its first word and the rest.
+fn parameters(text: &str) -> Option<(String, Vec<(String, String)>)> {
+    let (first, mut rest) = text.split_once(';').unwrap_or((text, ""));
+    let mut given = Vec::new();
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            return Some((first.trim().to_string(), given));
+        }
+        let (name, value) = rest.split_once('=')?;
+        let name = name.trim();
+        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'*') {
+            return None;
+        }
+        let (value, after) = match value.strip_prefix('"') {
+            Some(quoted) => until_quote(quoted)?,
+            None => {
+                let (value, after) = value.split_once(';').map_or((value, ""), |(value, after)| (value, after));
+                if value.contains('"') {
+                    return None;
+                }
+                given.push((name.to_string(), value.trim().to_string()));
+                rest = after;
+                continue;
+            }
+        };
+        given.push((name.to_string(), value));
+        let after = after.trim_start();
+        rest = if after.is_empty() { after } else { after.strip_prefix(';')? };
+    }
+}
+
+/// The text up to the closing quote, and what follows. A quote inside is `\"`.
+/// Any other backslash is just a backslash, as in `C:\photo.jpg`.
+fn until_quote(text: &str) -> Option<(String, &str)> {
+    let mut value = String::new();
+    let mut rest = text;
+    loop {
+        let (piece, after) = rest.split_once('"')?;
+        rest = after;
+        match piece.strip_suffix('\\') {
+            Some(piece) => {
+                value.push_str(piece);
+                value.push('"');
+            }
+            None => {
+                value.push_str(piece);
+                return Some((value, rest));
+            }
+        }
+    }
+}
+
+/// Undo what browsers do to a name: they send a quote and a line break as
+/// `%22`, `%0D` and `%0A`, and change nothing else.
+fn unescaped(name: &str) -> String {
+    name.replace("%22", "\"").replace("%0D", "\r").replace("%0A", "\n")
+}
+
+/// The last part of a path, without control characters. Some programs send the
+/// whole path. Empty if there is no name.
+fn last_of_path(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let clean: String = last.chars().filter(|c| !c.is_control()).collect();
+    if clean == "." || clean == ".." { String::from("file") } else { clean }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(disposition: &str) -> Result<(String, Option<String>), &'static str> {
+        head(format!("Content-Disposition: {disposition}").as_bytes()).map(|head| (head.name, head.file))
+    }
+
+    fn file(name: &str) -> String {
+        named(&format!("form-data; name=\"a\"; filename=\"{name}\"")).unwrap().1.unwrap()
+    }
+
+    #[test]
+    fn the_boundary_comes_from_the_content_type() {
+        let chrome = "multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW";
+        assert!(is_multipart(chrome) && is_multipart("Multipart/Form-Data;x=y") && !is_multipart("multipart/mixed; boundary=a"));
+        assert_eq!(boundary(chrome).unwrap(), "----WebKitFormBoundary7MA4YWxkTrZu0gW");
+        assert_eq!(boundary("multipart/form-data; charset=utf-8; Boundary=\"a b:c\"").unwrap(), "a b:c");
+        let long = "x".repeat(71);
+        for bad in ["", "; boundary=", "; boundary=\"a", "; boundary=a; boundary=b", "; boundary=a\u{e9}", "; boundary=\"a \"", "; boundary=a\"b", "; a b=c"] {
+            assert_eq!(boundary(&format!("multipart/form-data{bad}")), None, "{bad}");
+        }
+        assert_eq!(boundary(&format!("multipart/form-data; boundary={long}")), None);
+        assert!(boundary(&format!("multipart/form-data; boundary={}", &long[1..])).is_some());
+    }
+
+    #[test]
+    fn a_part_says_what_it_is() {
+        let full = b"content-type: image/png\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"cat.png\"\r\nX-Other: 1";
+        assert_eq!(head(full).unwrap(), Head { name: "photo".to_string(), file: Some("cat.png".to_string()), kind: "image/png".to_string() });
+        assert_eq!(head(b"Content-Disposition: form-data; name=a").unwrap(), Head { name: "a".to_string(), file: None, kind: "text/plain".to_string() });
+        assert_eq!(head(b"Content-Disposition: form-data; name=a; filename=b").unwrap().kind, "application/octet-stream");
+        assert_eq!(named("form-data; name=\"a;b=\\\"c\\\"\"; filename=\"\"").unwrap(), ("a;b=\"c\"".to_string(), Some(String::new())));
+        assert_eq!(named("form-data; name=\"a%22b%0D%0Ac%20\"").unwrap().0, "a\"b\r\nc%20");
+    }
+
+    #[test]
+    fn a_file_name_is_never_a_path() {
+        for (sent, kept) in [
+            ("cat.png", "cat.png"),
+            ("../../etc/passwd", "passwd"),
+            ("/etc/passwd", "passwd"),
+            ("C:\\Users\\ana\\cat.png", "cat.png"),
+            ("..", "file"),
+            ("a/..", "file"),
+            ("a/", ""),
+            ("a%0D%0Ab%22.png", "ab\".png"),
+            ("\u{85}caf\u{e9} \u{1f40d}.png", "caf\u{e9} \u{1f40d}.png"),
+        ] {
+            if sent.contains('\u{85}') {
+                assert!(named(&format!("form-data; name=a; filename=\"{sent}\"")).is_err());
+                assert_eq!(file(&sent[2..]), kept);
+            } else {
+                assert_eq!(file(sent), kept, "{sent}");
+            }
+        }
+    }
+
+    #[test]
+    fn unclear_headers_are_refused() {
+        for bad in [
+            "Content-Disposition: form-data",
+            "Content-Disposition: attachment; name=\"a\"",
+            "Content-Disposition: form-data; name=\"a\"; name=\"b\"",
+            "Content-Disposition: form-data; name=\"a\"; filename=\"b\"; FileName=\"c\"",
+            "Content-Disposition: form-data; name=\"a\"; filename*=UTF-8''b",
+            "Content-Disposition: form-data; name=\"a",
+            "Content-Disposition: form-data; name=\"a\" filename=\"b\"",
+            "Content-Disposition: form-data; name=\"a\"\r\nContent-Disposition: form-data; name=\"b\"",
+            "Content-Disposition: form-data; name=\"a\"\r\nContent-Type: a/b\r\nContent-Type: a/c",
+            "Content-Disposition: form-data; name=\"a\"\r\nContent-Transfer-Encoding: base64",
+            "Content-Disposition: form-data; name=\"a\"\r\n folded",
+            "Content-Disposition: form-data; name=\"a\u{0}\"",
+            "Content-Disposition: form-data; name=\"a\nb\"",
+            "Content-Type: text/plain",
+            "nothing",
+            "",
+        ] {
+            assert!(head(bad.as_bytes()).is_err(), "{bad}");
+        }
+        assert!(head(b"Content-Disposition: form-data; name=\"\xff\"").is_err());
+        assert!(head(b"Content-Disposition: form-data; name=\"a\"\r\nContent-Transfer-Encoding: Binary").is_ok());
+    }
+}
