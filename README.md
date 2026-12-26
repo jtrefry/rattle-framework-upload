@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/brand/banner.jpg" width="100%" alt="rattle-upload: Files from a form, without filling the memory. The picture is of Cloudrunner, a white and red rattlesnake above the clouds.">
+</p>
+
 <h1 align="center">rattle-upload</h1>
 
 <p align="center">
@@ -51,5 +55,7 @@ No library here does this yet. `Form<T>` in [rattle-axum](https://github.com/jtr
 This library is one of many small ones, each with one job, so that an app carries only what it uses. It will be built on `axum-core`. [rattle-framework](https://github.com/jtrefry/rattle-framework) has [the goals](https://github.com/jtrefry/rattle-framework/blob/main/docs/goals.md), and [how the libraries fit together](https://github.com/jtrefry/rattle-framework/blob/main/docs/dependencies.md).
 
 To work on this library, start with [AGENTS.md](AGENTS.md).
+
+The snake at the top is Cloudrunner. It was drawn with the tools of [Rattle Trail](https://github.com/jtrefry/rattle-trail), and is not in the game yet.
 
 MIT License. See [LICENSE](LICENSE). An independent project, not affiliated with Anthropic.
