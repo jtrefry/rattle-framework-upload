@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="docs/brand/banner.jpg" width="100%" alt="rattle-upload: File uploads that never fill up your server's memory. The picture is of Cloudrunner, a white and red rattlesnake above the clouds.">
+  <img src="docs/brand/banner.jpg" width="100%" alt="rattle-framework-upload: File uploads that never fill up your server's memory. The picture is of Cloudrunner, a white and red rattlesnake above the clouds.">
 </p>
 
-<h1 align="center">rattle-upload</h1>
+<h1 align="center">rattle-framework-upload</h1>
 
 <p align="center">
   <b>File uploads for your <a href="https://github.com/anthropics/rattle">Rattle</a> server.</b>
 </p>
 
 <p align="center">
-  <a href="https://github.com/jtrefry/rattle-upload/actions/workflows/test.yml"><img src="https://github.com/jtrefry/rattle-upload/actions/workflows/test.yml/badge.svg?branch=main" alt="Tests"></a>
+  <a href="https://github.com/jtrefry/rattle-framework-upload/actions/workflows/test.yml"><img src="https://github.com/jtrefry/rattle-framework-upload/actions/workflows/test.yml/badge.svg?branch=main" alt="Tests"></a>
   <img src="https://img.shields.io/badge/never_panics-proved-12a071" alt="Never panics: proved">
   <img src="https://img.shields.io/badge/status-research_preview-orange" alt="Status: research preview">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
@@ -23,7 +23,7 @@
 
 A form on a web page can contain files, such as photos. This library reads such a form one part at a time. Your handler looks at each field or file and decides what to do with it. A file is written to the disk while it arrives, so it is never completely in memory.
 
-**Building an app?** Start with a framework: [rattle-web](https://github.com/jtrefry/rattle-web) for websites, or [rattle-tiny-api](https://github.com/jtrefry/rattle-tiny-api) for JSON APIs. You can add this library to either one.
+**Building an app?** Start with a framework: [rattle-framework-web](https://github.com/jtrefry/rattle-framework-web) for websites, or [rattle-framework-api](https://github.com/jtrefry/rattle-framework-api) for JSON APIs. You can add this library to either one.
 
 ## Why it is built this way
 
@@ -125,7 +125,7 @@ The server's own limit for a request body does not apply to these forms.
 
 ## What to do with the files
 
-- **Save the name that `keep` returns** with your own data, for example with [rattle-store](https://github.com/jtrefry/rattle-store). Do this last. If the server crashes before that, an unused file can be left in the folder.
+- **Save the name that `keep` returns** with your own data, for example with [rattle-framework-store](https://github.com/jtrefry/rattle-framework-store). Do this last. If the server crashes before that, an unused file can be left in the folder.
 - **Check who is calling first.** Make `SignedIn` or `ApiKey` the first argument of your handler. The server then refuses strangers before it reads their files.
 - **Be careful when you send a file to other visitors.** A file that claims to be a photo can contain a web page with scripts. Send a `Content-Type` that you chose yourself, and the headers `X-Content-Type-Options: nosniff` and `Content-Disposition: attachment`.
 
@@ -147,11 +147,11 @@ If you set up your app by hand, add this to `MODULE.bazel`, and add `@rattle_fra
 bazel_dep(name = "rattle_framework_upload")
 local_path_override(
     module_name = "rattle_framework_upload",
-    path = "../rattle-upload",
+    path = "../rattle-framework-upload",
 )
 ```
 
-Rattle does not have a package registry yet, so your app has to list the folder of every library it uses. Add entries for `rattle-base`, `rattle-http`, `rattle-json` and `rattle-axum` in the same way.
+Rattle does not have a package registry yet, so your app has to list the folder of every library it uses. Add entries for `rattle-framework-base`, `rattle-framework-http`, `rattle-framework-json` and `rattle-framework-axum` in the same way.
 
 ## See it in a real game
 
