@@ -7,4 +7,4 @@
 - Everything in a form comes from a stranger. Never use a file name from it as a path, and never read anything without a limit.
 - Do not guess what a badly written form means. Refuse it with `400`. Two programs that guess differently are a way for an attack to get past one of them.
 - `README.md` shows `examples/photos.rt`. CI fails if they differ.
-- A change is done when `bazel test //...` and `scripts/check_curl.sh bazel-bin/photos` pass on Linux.
+- A change is done when `bazel test //...` and `scripts/check_curl.sh bazel-bin/photos` pass on Linux. The script needs `strace`, to check that a file is safe from a power cut before the answer goes out.

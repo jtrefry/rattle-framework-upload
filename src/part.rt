@@ -127,6 +127,8 @@ impl<'a> Part<'a> {
         let mut file = File::create(&saved.path)?;
         saved.bytes = self.each(most, |some| Ok(file.write_all(some)?))?;
         file.sync_all()?;
+        // The file's name is in the folder, which has to be safe as well.
+        File::open(folder)?.sync_all()?;
         Ok(saved)
     }
 
