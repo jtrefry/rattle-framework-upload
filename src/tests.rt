@@ -106,11 +106,54 @@ fn a_form_is_read_wherever_its_pieces_end() {
     assert_eq!(read("--XX--\r\n").unwrap(), []);
 }
 
+/// A program may read a part bit by bit, and stop or change its mind.
+#[test]
+fn a_part_is_read_bit_by_bit() {
+    let form = format!("{}{}--XX--\r\n", field("a", "0123456789"), field("b", "next"));
+    for size in [1, 2, 3, 7, form.len()] {
+        let mut upload = upload(KIND, form.as_bytes()).unwrap();
+        upload.in_pieces(size);
+        let mut part = upload.next().unwrap().unwrap();
+        let mut found = Vec::new();
+        for _ in 0..4 {
+            let mut some = [0u8; 2];
+            let count = part.read(&mut some).unwrap();
+            assert!((1..=2).contains(&count));
+            found.extend_from_slice(&some[..count]);
+        }
+        // The rest, in one go, and then nothing more.
+        found.extend_from_slice(&part.bytes(100).unwrap());
+        assert_eq!(found, b"0123456789", "in pieces of {size}");
+        assert_eq!(part.read(&mut [0u8; 2]).unwrap(), 0);
+        assert_eq!(upload.next().unwrap().unwrap().text().unwrap(), "next");
+    }
+}
+
+#[test]
+fn a_form_may_have_a_hundred_parts() {
+    let form = |parts: usize| format!("{}--XX--\r\n", field("a", "1").repeat(parts));
+    assert_eq!(read(&form(100)).unwrap().len(), 100);
+    assert_eq!(read(&form(101)), Err(413));
+}
+
+/// The TypeScript client needs to know, or it would send JSON.
+#[test]
+fn the_list_of_routes_says_that_files_come() {
+    struct Photos;
+    fn add(_form: Upload) -> &'static str {
+        "thanks"
+    }
+    routes! { Photos { POST "/photos" public => add } }
+    assert!(axum::api::<Photos>().operations[0].files);
+}
+
 #[test]
 fn a_file_that_nobody_chose_is_not_there() {
     let found = read(&format!("{}{}--XX--\r\n", file("photo", "", ""), field("a", "1"))).unwrap();
     assert_eq!(found.len(), 1);
-    assert_eq!(read(&format!("{}--XX--\r\n", file("photo", "", "content"))), Err(400));
+    for content in ["x", "content"] {
+        assert_eq!(read(&format!("{}--XX--\r\n", file("photo", "", content))), Err(400));
+    }
 }
 
 #[test]
@@ -124,6 +167,9 @@ fn broken_forms_are_refused() {
     for bad in [
         format!("before\r\n{good}"),
         format!("\r\n{good}"),
+        format!("x{good}"),
+        format!("{}--XX--\r\n", part("Content-Disposition: form-data; na me=\"a\"; name=\"a\"", "1")),
+        format!("{}--XX--\r\n", part("Content-Disposition: form-data; =\"a\"; name=\"a\"", "1")),
         format!("{good}after"),
         format!("{good}{good}"),
         good.replace("--XX\r\n", "--XX \r\n"),
