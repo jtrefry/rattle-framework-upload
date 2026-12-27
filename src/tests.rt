@@ -151,7 +151,9 @@ fn the_list_of_routes_says_that_files_come() {
 fn a_file_that_nobody_chose_is_not_there() {
     let found = read(&format!("{}{}--XX--\r\n", file("photo", "", ""), field("a", "1"))).unwrap();
     assert_eq!(found.len(), 1);
-    assert_eq!(read(&format!("{}--XX--\r\n", file("photo", "", "content"))), Err(400));
+    for content in ["x", "content"] {
+        assert_eq!(read(&format!("{}--XX--\r\n", file("photo", "", content))), Err(400));
+    }
 }
 
 #[test]
@@ -165,6 +167,9 @@ fn broken_forms_are_refused() {
     for bad in [
         format!("before\r\n{good}"),
         format!("\r\n{good}"),
+        format!("x{good}"),
+        format!("{}--XX--\r\n", part("Content-Disposition: form-data; na me=\"a\"; name=\"a\"", "1")),
+        format!("{}--XX--\r\n", part("Content-Disposition: form-data; =\"a\"; name=\"a\"", "1")),
         format!("{good}after"),
         format!("{good}{good}"),
         good.replace("--XX\r\n", "--XX \r\n"),
