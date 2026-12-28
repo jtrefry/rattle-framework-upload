@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="#the-design">The design</a> · <a href="#an-example">Example</a> · <a href="#what-is-included">What is included</a> · <a href="#add-it-to-your-app">Add it to your app</a> · <a href="https://github.com/jtrefry/rattle-framework">All libraries</a>
+  <a href="#the-design">The design</a> · <a href="#an-example">Example</a> · <a href="#what-is-included">What is included</a> · <a href="#how-do-i-add-this-library-to-my-app">How do I add this library to my app?</a> · <a href="https://github.com/jtrefry/rattle-framework">All libraries</a>
 </p>
 
 ## The design
@@ -131,7 +131,7 @@ The server's own limit for a request body does not apply to these forms.
 
 If a form is not written correctly, for example if it names a field twice, it is refused with `400`. The library does not try to guess what was meant.
 
-## Add it to your app
+## How do I add this library to my app?
 
 You can add this library in two ways. If you created the app with rattle-framework, the script adds the library for you. If you set up the app by hand, you name the Bazel module `rattle_framework_upload` and point it at a local clone. The shared registry and clone instructions live on the start page, so every library uses the same steps.
 
