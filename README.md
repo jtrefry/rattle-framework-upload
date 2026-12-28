@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="#the-design">The design</a> · <a href="#an-example">Example</a> · <a href="#what-is-included">What is included</a> · <a href="#add-it-to-your-app">Add it to your app</a> · <a href="https://github.com/jtrefry/rattle-framework">All libraries</a>
+  <a href="#the-design">The design</a> · <a href="#an-example">Example</a> · <a href="#what-is-included">What is included</a> · <a href="#how-do-i-add-this-library-to-my-app">How do I add this library to my app?</a> · <a href="https://github.com/jtrefry/rattle-framework">All libraries</a>
 </p>
 
 ## The design
@@ -131,17 +131,23 @@ The server's own limit for a request body does not apply to these forms.
 
 If a form is not written correctly, for example if it names a field twice, it is refused with `400`. The library does not try to guess what was meant.
 
-## Add it to your app
+## How do I add this library to my app?
 
-If you created your app with [rattle-framework](https://github.com/jtrefry/rattle-framework/blob/main/docs/start.md), run this in the app's folder:
+You can add this library in two ways. If you created the app with rattle-framework, the script adds the library for you. If you set up the app by hand, you name the Bazel module `rattle_framework_upload` and point it at a local clone. The shared registry and clone instructions live on the start page, so every library uses the same steps.
+
+### How do I add it with the script?
+
+If you created your app with [rattle-framework](https://github.com/jtrefry/rattle-framework/blob/main/docs/start.md), run this command in the app's folder:
 
 ```sh
 python3 libs/rattle-framework/scripts/app.py add upload
 ```
 
-It also adds any other libraries that this one needs.
+The script also adds any other libraries that this one needs.
 
-If you set up your app by hand, add this to `MODULE.bazel`, and add `@rattle_framework_upload//:upload` to the `deps` in `BUILD.bazel`:
+### How do I add it from a local clone?
+
+If you set up your app by hand, put a clone of this library next to the app. Then add this to `MODULE.bazel`, and add `@rattle_framework_upload//:upload` to the `deps` in `BUILD.bazel`:
 
 ```
 bazel_dep(name = "rattle_framework_upload")
@@ -151,7 +157,11 @@ local_path_override(
 )
 ```
 
-Rattle does not have a package registry yet, so your app has to list the folder of every library it uses. Add entries for `rattle-framework-base`, `rattle-framework-http`, `rattle-framework-json` and `rattle-framework-axum` in the same way.
+This tells Bazel that the module is `rattle_framework_upload`, and that the source is the sibling folder `../rattle-framework-upload`.
+
+### Where are the shared registry and clone instructions?
+
+This library also needs `rattle-framework-base`, `rattle-framework-http`, `rattle-framework-json`, and `rattle-framework-axum`. [Start an app](https://github.com/jtrefry/rattle-framework/blob/main/docs/start.md) explains how to clone those libraries, and how a hand-built app can get a listed library from the unofficial community registry.
 
 ## See it in a real game
 
