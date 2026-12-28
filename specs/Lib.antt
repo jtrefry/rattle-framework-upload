@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: MIT
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Text.Char use is_ascii_control
+from RattleLanguage.Options use all
+from native.Bool use eqb
+from std.Bool use Bool, not, true, ◌&&◌
+from std.List use List
+from std.Path use ◌≡◌
+
+-- Not `/`, not `\`, and no control character of ASCII, such as a line break.
+abbrev pub is_plain : ℕ → Bool
+is_plain byte = not (eqb byte 47) && not (eqb byte 92) && not (is_ascii_control byte)
+
+-- A name with no folder in it, which can also stand in one line.
+abbrev pub IsPlainName : List ℕ → Type 0
+IsPlainName name = all is_plain name ≡ true

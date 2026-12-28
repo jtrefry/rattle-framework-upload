@@ -82,17 +82,23 @@ impl Upload {
 
     /// Allow the whole form to have this many bytes. A longer one is refused
     /// with `413` before it is read.
-    pub fn at_most(&mut self, bytes: usize) {
+    pub fn at_most(&mut self, bytes: usize)
+        ensures { (self.new.most ≡ bytes) × (self.new.most_parts ≡ self.old.most_parts) × (self.new.time ≡ self.old.time) }
+    {
         self.most = bytes;
     }
 
     /// Allow this many parts, which are the fields and files of the form.
-    pub fn parts(&mut self, most: usize) {
+    pub fn parts(&mut self, most: usize)
+        ensures { (self.new.most_parts ≡ most) × (self.new.most ≡ self.old.most) × (self.new.time ≡ self.old.time) }
+    {
         self.most_parts = most;
     }
 
     /// Allow this much time for the whole form to arrive.
-    pub fn within(&mut self, time: Duration) {
+    pub fn within(&mut self, time: Duration)
+        ensures { (self.new.time ≡ time) × (self.new.most ≡ self.old.most) × (self.new.most_parts ≡ self.old.most_parts) }
+    {
         self.time = time;
     }
 
