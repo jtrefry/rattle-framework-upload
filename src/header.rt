@@ -138,10 +138,18 @@ fn unescaped(name: &str) -> String {
 
 /// The last part of a path, without control characters. Some programs send the
 /// whole path. Empty if there is no name.
-fn last_of_path(name: &str) -> String {
-    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
-    let clean: String = last.chars().filter(|c| !c.is_control()).collect();
-    if clean == "." || clean == ".." { String::from("file") } else { clean }
+fn last_of_path(name: &str) -> String
+    ensures { specs.IsPlainName result }
+{
+    let mut last = String::new();
+    for c in name.chars() {
+        if c == '/' || c == '\\' {
+            last = String::new();
+        } else if !c.is_control() {
+            last.push(c);
+        }
+    }
+    if last == "." || last == ".." { String::from("file") } else { last }
 }
 
 #[cfg(test)]

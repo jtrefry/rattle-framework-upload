@@ -38,12 +38,16 @@ pub struct Saved {
 impl Saved {
     /// The name of the file in its folder. It is random, so that a visitor can
     /// neither choose it nor guess it.
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &str
+        ensures { result.now ≡ self.now.name }
+    {
         &self.name
     }
 
     /// The size of the file.
-    pub fn bytes(&self) -> usize {
+    pub fn bytes(&self) -> usize
+        ensures { result ≡ self.now.bytes }
+    {
         self.bytes
     }
 

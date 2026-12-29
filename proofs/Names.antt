@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: MIT
+
+from RattleGenerated.Prelude use ThisTarget
+mod Names {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.core.specs.Text.Char use is_control
+from Rattle.core.specs.Text.Utf8 use encode
+use Rattle.upload.crate.needs {𝓁} as needs
+from Rattle.upload.specs use is_plain
+from RattleLanguage.Options use all
+from std.Bool use false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use refl, ◌≡◌
+
+all-append : (a b : List ℕ) → all is_plain (a ++ b) ≡ (all is_plain a && all is_plain b)
+all-append [] _ = refl
+all-append (_ ∷ a) b = grind only (all-append a b)
+
+-- Every byte of any other character is 128 or more.
+plain-encode : (c : ℕ) → c ≢ 47 → c ≢ 92 → is_control c ≡ false → all is_plain (encode c) ≡ true
+plain-encode c slash backslash control = grind
+
+pub header-last_of_path-loop-c-preserved : needs.header-last_of_path-loop-c-preserved-goal
+header-last_of_path-loop-c-preserved k = grind (with_elements, all-append, plain-encode)
