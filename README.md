@@ -172,7 +172,7 @@ This library also needs `rattle-framework-base`, `rattle-framework-http`, `rattl
 ## Before you use it in production
 
 - **Rattle is a research preview.** Anthropic says that it has not been security audited and should not be used in production. The same is true of this library.
-- **Know what the proof covers.** The compiler proves that this library is memory safe and can never panic. It also proves that a file's name never has a `/`, a `\` or a line break in it, and that `at_most`, `parts` and `within` keep exactly the limits that you set. For everything else, such as stopping an upload at a limit, we use tests to check that the library does the right thing. [Rattle's threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md) explains what the proofs assume.
+- **Know what the proof covers.** The compiler proves that this library is memory safe and can never panic. It also proves that a file's name never has a `/`, a `\` or a line break in it, and that `at_most`, `parts` and `within` keep exactly the limits that you set. `keep` gives back the same name that `name` does. For everything else, such as stopping an upload at a limit, we use tests to check that the library does the right thing. [Rattle's threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md) explains what the proofs assume.
 - **Running out of memory** still stops the program.
 
 ## More

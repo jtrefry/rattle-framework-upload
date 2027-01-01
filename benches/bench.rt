@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MIT
+
+//! How long the main functions take. `maraca bench` builds and runs this
+//! program, and reads the lines that it prints:
+//! `BENCH <function> <nanoseconds for one call> <MB per second>`.
+
+#![dialect(Rust)]
+
+use std::hint::black_box;
+use std::time::Instant;
+
+use axum_core::http::{HeaderMap, Method, Request, Uri, Version};
+use axum_core::{Call, FromRequest};
+use upload::Upload;
+
+const ROUNDS: u32 = 7;
+
+/// The fastest of some rounds, since everything else on the computer can only
+/// make a round slower.
+fn measure(name: &str, calls: u32, bytes: usize, work: impl Fn()) {
+    let mut best = f64::MAX;
+    for _ in 0..ROUNDS {
+        let start = Instant::now();
+        for _ in 0..calls {
+            work();
+        }
+        let each = start.elapsed().as_nanos() as f64 / calls as f64;
+        if each < best {
+            best = each;
+        }
+    }
+    println!("BENCH {name} {best:.1} {:.1}", bytes as f64 * 1000.0 / best);
+}
+
+/// Read a form with one field and one photo, as a handler does.
+fn read(request: &Request) -> Option<usize> {
+    let mut call = Call::new(request.clone());
+    let mut form = Upload::from_request(&mut call, &()).ok()?;
+    let mut bytes = 0usize;
+    while let Some(mut part) = form.next().ok()? {
+        bytes = bytes.saturating_add(part.bytes(10_000_000).ok()?.len());
+    }
+    Some(bytes)
+}
+
+fn main() {
+    for (name, calls, size) in [("read_form_1k", 5_000, 1_024), ("read_form_1m", 20, 1_048_576)] {
+        let mut body = b"--XX\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nA photo\r\n--XX\r\n\
+            Content-Disposition: form-data; name=\"photo\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n".to_vec();
+        // Many line breaks, since each could be the start of a boundary.
+        body.extend((0..size).map(|index| if index % 64 == 0 { b'\r' } else { b'x' }));
+        body.extend_from_slice(b"\r\n--XX--\r\n");
+        let mut headers = HeaderMap::new();
+        if headers.append("Content-Type", "multipart/form-data; boundary=XX").is_err() {
+            return;
+        }
+        let Ok(uri) = Uri::parse("/photos") else {
+            return;
+        };
+        let request = Request::new(Method::Post, uri, Version::Http11, headers, body);
+        measure(name, calls, size, || {
+            black_box(read(black_box(&request)));
+        });
+    }
+}
