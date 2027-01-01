@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 
-# Publish this library to maraca.dev for the first time.
+# Publish this library to maraca.dev.
 # A person starts this by hand: Actions, Publish to maraca, Run workflow.
-# The job uses the MARACA_TOKEN repository secret. It lists
-# rattle_framework_upload only when that seed is still missing.
+# The job uses the MARACA_TOKEN repository secret. It stops if
+# maraca.dev has this version already.
 name: Publish to maraca
 
 on:
@@ -31,28 +31,28 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: jtrefry/rattle-framework-base
-          ref: 3a9eba6d715879d4fe6b9fad07f72dfbec2e0922
+          ref: 52fd32a277ea76a1b3ae07ff72ddd19a372f2687
           path: rattle-framework-base
 
       - name: Check out rattle-framework-http
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: jtrefry/rattle-framework-http
-          ref: 75357ef27773bcdb5826e4047131cf8e7293fea8
+          ref: 01628c36269b78dacf26c484e9f18e908f5207d4
           path: rattle-framework-http
 
       - name: Check out rattle-framework-json
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: jtrefry/rattle-framework-json
-          ref: 20d283f32a3c1b2bad3478e6bb71a2efd4f47c5d
+          ref: c0229a67ed20053a33c68236e3fff8296d052341
           path: rattle-framework-json
 
       - name: Check out rattle-framework-axum
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: jtrefry/rattle-framework-axum
-          ref: 63e1db3b25d8a8e79dee628434c68d5e17ac9ef7
+          ref: 16aa11aa35415f8309c9d526e7d2b6ed8b112c1a
           path: rattle-framework-axum
 
       - name: Install Bazelisk
@@ -131,16 +131,19 @@ jobs:
           print(f"publishing {name} {version}")
           PY
 
-      - name: Refuse to update a seed that is already listed
+      - name: Refuse to republish a version that is already listed
         run: |
           set -euo pipefail
-          code=$(curl -sS -o /dev/null -w '%{http_code}' https://maraca.dev/api/v1/seeds/rattle_framework_upload)
-          if [ "$code" != "404" ]; then
-            echo "rattle_framework_upload is already listed (HTTP $code); refusing to update it"
+          name="rattle_framework_upload"
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' maraca.toml | head -1)
+          latest=$(curl -fsSL "https://maraca.dev/api/v1/seeds/${name}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("latest_version",""))')
+          echo "${name} latest_version ${latest}"
+          if [ "${latest}" = "${version}" ]; then
+            echo "${name} is already ${version}"
             exit 1
           fi
 
-      - name: Publish the first listing
+      - name: Publish the MODULE.bazel version
         env:
           MARACA_TOKEN: ${{ secrets.MARACA_TOKEN }}
         run: |
